@@ -1,0 +1,85 @@
+pipeline {
+    agent any
+
+    environment {
+        DOCKERHUB_USERNAME = credentials('dockerhub-username')
+        DOCKERHUB_PASSWORD = credentials('dockerhub-password')
+        EC2_HOST = credentials('ec2-host')
+        EC2_USER = credentials('ec2-user')
+    }
+
+    stages {
+
+        stage('Checkout Code') {
+            steps {
+                git branch: 'main', url: 'https://github.com/Nexgensis/devops-assessment.git'
+            }
+        }
+
+        stage('Docker Login') {
+            steps {
+                sh '''
+                  echo "$DOCKERHUB_PASSWORD" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+                '''
+            }
+        }
+
+        stage('Build & Push Django Backend') {
+            steps {
+                sh '''
+                  docker build -t $DOCKERHUB_USERNAME/django-backend:latest ./backend
+                  docker push $DOCKERHUB_USERNAME/django-backend:latest
+                '''
+            }
+        }
+
+        stage('Build & Push React Frontend') {
+            steps {
+                sh '''
+                  docker build -t $DOCKERHUB_USERNAME/react-frontend:latest ./frontend
+                  docker push $DOCKERHUB_USERNAME/react-frontend:latest
+                '''
+            }
+        }
+
+        stage('Deploy to AWS EC2') {
+            steps {
+                sshagent(credentials: ['ec2-ssh-key']) {
+                    sh '''
+                      ssh -o StrictHostKeyChecking=no $EC2_USER@$EC2_HOST << 'EOF'
+                        set -e
+                        cd /home/devops/devops-assessment
+                        git pull origin main
+
+                        echo "Stopping containers..."
+                        docker-compose down --remove-orphans
+
+                        echo "Removing images..."
+                        docker rmi -f \
+                          $DOCKERHUB_USERNAME/django-backend:latest \
+                          $DOCKERHUB_USERNAME/react-frontend:latest || true
+
+                        docker image prune -f
+
+                        echo "Pulling latest images..."
+                        docker pull $DOCKERHUB_USERNAME/django-backend:latest || true
+                        docker pull $DOCKERHUB_USERNAME/react-frontend:latest || true
+
+                        echo "Starting deployment..."
+                        docker-compose up -d --build --force-recreate
+                      EOF
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ CI/CD Pipeline executed successfully!"
+        }
+        failure {
+            echo "❌ CI/CD Pipeline failed!"
+        }
+    }
+}
